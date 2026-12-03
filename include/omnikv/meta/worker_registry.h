@@ -161,6 +161,20 @@ class WorkerRegistry {
   /// \return the record, or nullptr if unknown/fenced.
   std::shared_ptr<SegmentRecord> FindSegment(uint32_t segment_id) const;
 
+  /// \brief Data-plane endpoint of the worker owning a segment.
+  struct EndpointInfo {
+    std::string address;     /// host:port
+    std::string auth_token;  /// rotated on re-registration
+  };
+  /// \brief Resolves the endpoint serving a segment.
+  /// \param[in] segment_id segment to resolve
+  /// \return EndpointInfo of the owning worker
+  /// \retval kNotFound the segment is unknown or fenced (caller maps this
+  ///         to a typed FENCED outcome).
+  /// \note O(registry shards) scan; worker counts are small. Cached
+  ///       resolution is a documented near-term optimization.
+  absl::StatusOr<EndpointInfo> EndpointForSegment(uint32_t segment_id) const;
+
   /// \brief Aggregate placement statistics across live segments.
   struct CapacityStats {
     uint64_t capacity_bytes = 0;

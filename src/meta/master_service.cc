@@ -70,6 +70,36 @@ absl::Status ValidateSpec(const pb::PutObjectSpec& spec) {
 
 }  // namespace
 
+namespace {
+
+/// \brief Resolves data-plane endpoints for each replica in place.
+/// \param[in] registry worker registry to query
+/// \param[in,out] replicas handles with endpoints filled on success
+/// \retval absl::OkStatus all endpoints resolved
+/// \retval kNotFound a segment was fenced concurrently (caller maps to
+///         kFenced; protocol G8: fail, never guess).
+absl::Status FillEndpoints(const WorkerRegistry& registry,
+                           std::vector<pb::ReplicaProto>& replicas) {
+  for (pb::ReplicaProto& replica : replicas) {
+    if (replica.slices().empty()) {
+      return MakeStatus(ErrorCode::kInternal, "replica without slices");
+    }
+    absl::StatusOr<WorkerRegistry::EndpointInfo> endpoint =
+        registry.EndpointForSegment(replica.slices(0).segment_id());
+    if (!endpoint.ok()) {
+      return MakeStatus(ErrorCode::kFenced,
+                        absl::StrCat("segment ",
+                                     replica.slices(0).segment_id(),
+                                     " fenced"));
+    }
+    replica.mutable_endpoint()->set_address(endpoint->address);
+    replica.mutable_endpoint()->set_auth_token(endpoint->auth_token);
+  }
+  return absl::OkStatus();
+}
+
+}  // namespace
+
 MasterService::MasterService(const MasterOptions& options)
     : options_(options),
       metadata_(options.shard_count),
@@ -276,6 +306,15 @@ void MasterService::BatchPutStart(const pb::BatchPutStartRequest& req,
       continue;
     }
 
+    // Resolve data-plane endpoints; a concurrent fence surfaces as a
+    // typed error with the allocations returned to their segments.
+    if (absl::Status endpoints = FillEndpoints(registry_, replicas);
+        !endpoints.ok()) {
+      put_start_failures_.fetch_add(1, std::memory_order_relaxed);
+      FreeReplicas(replicas);
+      result->set_status(ToProtoStatus(GetErrorCode(endpoints)));
+      continue;
+    }
     // Build the response handles BEFORE Insert consumes the vector.
     for (const pb::ReplicaProto& replica : replicas) {
       *result->add_replicas() = replica;
@@ -349,7 +388,15 @@ void MasterService::BatchLookup(const pb::BatchLookupRequest& req,
     result->set_value_length(lookup.value_length);
     result->set_lease_deadline_ms(
         static_cast<uint64_t>(lookup.lease_deadline_ms));
-    for (const pb::ReplicaProto& replica : lookup.replicas) {
+    // Re-resolve endpoints at lookup time so re-registration token
+    // rotation is reflected immediately (docs/protocol.md §3).
+    std::vector<pb::ReplicaProto> response_replicas = lookup.replicas;
+    if (absl::Status endpoints = FillEndpoints(registry_, response_replicas);
+        !endpoints.ok()) {
+      result->set_status(ToProtoStatus(GetErrorCode(endpoints)));
+      continue;
+    }
+    for (const pb::ReplicaProto& replica : response_replicas) {
       *result->add_replicas() = replica;
     }
   }

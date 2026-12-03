@@ -37,6 +37,7 @@ add_library(omnikv_proto
 )
 add_library(OmniKV::proto ALIAS omnikv_proto)
 target_include_directories(omnikv_proto PUBLIC
+  ${CMAKE_SOURCE_DIR}/include
   ${OMNIKV_PROTO_GEN_DIR}
 )
 target_link_libraries(omnikv_proto PUBLIC
@@ -60,6 +61,32 @@ target_link_libraries(omnikv_meta PUBLIC
   absl::random_random
 )
 
+# --- omnikv_transfer: data-plane wire codec + segment validation ----------
+# (connection/reactor layers are added in the next increment)
+add_library(omnikv_transfer
+  transfer/wire.cc
+  transfer/segment_table.cc
+  transfer/net.cc
+  transfer/data_plane.cc
+  transfer/transfer_engine.cc
+)
+add_library(OmniKV::transfer ALIAS omnikv_transfer)
+target_link_libraries(omnikv_transfer PUBLIC
+  OmniKV::core
+  absl::strings
+)
+
+# --- omnikv_client: typed bRPC master client --------------------------------
+add_library(omnikv_client
+  client/master_client.cc
+)
+add_library(OmniKV::client ALIAS omnikv_client)
+target_link_libraries(omnikv_client PUBLIC
+  OmniKV::proto
+  brpc::brpc
+  gflags::gflags
+)
+
 # --- omnikv_rpc: bRPC adapter over the master core ------------------------
 add_library(omnikv_rpc
   rpc/master_rpc.cc
@@ -80,7 +107,7 @@ target_link_libraries(omnikv_master PRIVATE
 )
 
 # Target-scoped warnings for OmniKV-owned code only (not third_party).
-foreach(target omnikv_core omnikv_proto omnikv_meta omnikv_rpc omnikv_master)
+foreach(target omnikv_core omnikv_proto omnikv_transfer omnikv_client omnikv_meta omnikv_rpc omnikv_master)
   target_compile_options(${target} PRIVATE ${OMNIKV_CXX_WARNINGS})
   target_compile_definitions(${target} PRIVATE
     $<$<CONFIG:Release>:NDEBUG>)

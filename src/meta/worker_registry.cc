@@ -260,6 +260,25 @@ std::shared_ptr<SegmentRecord> WorkerRegistry::FindSegment(
   return nullptr;
 }
 
+absl::StatusOr<WorkerRegistry::EndpointInfo>
+WorkerRegistry::EndpointForSegment(uint32_t segment_id) const {
+  for (auto& shard : shards_) {
+    absl::ReaderMutexLock guard(shard->mu);
+    for (const auto& [id, record] : shard->by_id) {
+      for (const auto& segment : record->segments) {
+        if (segment->segment_id == segment_id) {
+          EndpointInfo info;
+          info.address = record->hostname;
+          info.auth_token = record->auth_token;
+          return info;
+        }
+      }
+    }
+  }
+  return MakeStatus(ErrorCode::kNotFound,
+                    absl::StrCat("no live segment ", segment_id));
+}
+
 WorkerRegistry::CapacityStats WorkerRegistry::Capacity() const {
   CapacityStats stats;
   for (auto& shard : shards_) {

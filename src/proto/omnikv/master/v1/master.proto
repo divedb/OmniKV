@@ -78,9 +78,18 @@ message HandleProto {
   uint64 length = 4;
 }
 
-// One replica of an object: one handle per value slice.
+// One replica of an object: one handle per value slice, plus the
+// data-plane endpoint of the segment owner (resolved by the master from
+// its worker registry at response time; tokens rotate on re-registration).
 message ReplicaProto {
   repeated HandleProto slices = 1;
+  EndpointProto endpoint = 2;
+}
+
+/// \brief Where and how to reach a worker's data-plane endpoint.
+message EndpointProto {
+  string address = 1;     // host:port
+  string auth_token = 2;  // authenticates connections to this worker
 }
 
 // ---------------------------------------------------------------------------

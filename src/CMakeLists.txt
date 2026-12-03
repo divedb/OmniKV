@@ -2,7 +2,7 @@
 
 # --- omnikv_core: error/status types, configuration, utilities -----------
 add_library(omnikv_core
-  src/core/status.cc
+  core/status.cc
 )
 add_library(OmniKV::core ALIAS omnikv_core)
 target_include_directories(omnikv_core PUBLIC
@@ -14,23 +14,26 @@ target_link_libraries(omnikv_core PUBLIC
 )
 
 # --- omnikv_proto: generated protobuf sources -----------------------------
-set(OMNIKV_PROTO ${CMAKE_CURRENT_SOURCE_DIR}/proto/omnikv.proto)
+# Proto path mirrors the package (omnikv.master.v1) so generated headers
+# are included as "omnikv/master/v1/master.pb.h".
+set(OMNIKV_PROTO ${CMAKE_CURRENT_SOURCE_DIR}/proto/omnikv/master/v1/master.proto)
+set(OMNIKV_PROTO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/proto)
 set(OMNIKV_PROTO_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/proto_gen)
 file(MAKE_DIRECTORY ${OMNIKV_PROTO_GEN_DIR})
 
 add_custom_command(
-  OUTPUT ${OMNIKV_PROTO_GEN_DIR}/omnikv.pb.cc
-         ${OMNIKV_PROTO_GEN_DIR}/omnikv.pb.h
+  OUTPUT ${OMNIKV_PROTO_GEN_DIR}/omnikv/master/v1/master.pb.cc
+         ${OMNIKV_PROTO_GEN_DIR}/omnikv/master/v1/master.pb.h
   COMMAND protobuf::protoc
-          --proto_path=${CMAKE_CURRENT_SOURCE_DIR}/proto
+          --proto_path=${OMNIKV_PROTO_ROOT}
           --cpp_out=${OMNIKV_PROTO_GEN_DIR}
           ${OMNIKV_PROTO}
   DEPENDS ${OMNIKV_PROTO}
-  COMMENT "protoc omnikv.proto"
+  COMMENT "protoc omnikv/master/v1/master.proto"
   VERBATIM)
 
 add_library(omnikv_proto
-  ${OMNIKV_PROTO_GEN_DIR}/omnikv.pb.cc
+  ${OMNIKV_PROTO_GEN_DIR}/omnikv/master/v1/master.pb.cc
 )
 add_library(OmniKV::proto ALIAS omnikv_proto)
 target_include_directories(omnikv_proto PUBLIC
@@ -40,8 +43,44 @@ target_link_libraries(omnikv_proto PUBLIC
   protobuf::libprotobuf
 )
 
+# --- omnikv_meta: master core (metadata, registry, allocator, leases) ----
+add_library(omnikv_meta
+  meta/segment_allocator.cc
+  meta/metadata_store.cc
+  meta/worker_registry.cc
+  meta/master_service.cc
+)
+add_library(OmniKV::meta ALIAS omnikv_meta)
+target_link_libraries(omnikv_meta PUBLIC
+  OmniKV::core
+  OmniKV::proto
+  absl::synchronization
+  absl::flat_hash_map
+  absl::hash
+  absl::random_random
+)
+
+# --- omnikv_rpc: bRPC adapter over the master core ------------------------
+add_library(omnikv_rpc
+  rpc/master_rpc.cc
+)
+add_library(OmniKV::rpc ALIAS omnikv_rpc)
+target_link_libraries(omnikv_rpc PUBLIC
+  OmniKV::meta
+  brpc::brpc
+  gflags::gflags
+)
+
+# --- omnikv_master: the master server executable ---------------------------
+add_executable(omnikv_master
+  worker/master_main.cc
+)
+target_link_libraries(omnikv_master PRIVATE
+  OmniKV::rpc
+)
+
 # Target-scoped warnings for OmniKV-owned code only (not third_party).
-foreach(target omnikv_core omnikv_proto)
+foreach(target omnikv_core omnikv_proto omnikv_meta omnikv_rpc omnikv_master)
   target_compile_options(${target} PRIVATE ${OMNIKV_CXX_WARNINGS})
   target_compile_definitions(${target} PRIVATE
     $<$<CONFIG:Release>:NDEBUG>)

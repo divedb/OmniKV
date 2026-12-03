@@ -236,7 +236,7 @@ in inference engines (vLLM connector model). One deployment = one master
 | Hash maps | `absl::flat_hash_map` | flat memory, no node allocs per key, stable ABI policy | `std::unordered_map` (node churn) |
 | Error handling | `absl::Status`/`StatusOr` + domain error codes (F10) | zero-cost success path, rich failure payloads | exceptions (unpredictable on hot paths), int enums (detail loss — MC-§7.13) |
 | Common infra | Abseil only; **no Folly, no Boost** (dependency-bloat policy) | one consistent base library; bRPC already constrains its own deps | Folly (overlap with absl; brpc incompatibilities) |
-| Logging | glog (via bRPC's dependency) | already in the dependency closure | absl::Log (immature), spdlog (new dep) |
+| Logging | `absl::Log` (Abseil) | already in the dependency closure; mature; avoids glog 0.6's C++20 `<chrono>` incompatibility with GCC ≥ 13 (verified during bring-up — see `cmake/deps/CMakeLists.txt`) | glog (system 0.6 unusable with C++20 on this toolchain), spdlog (new dep) |
 | Build | CMake ≥3.24, presets, submodules pinned | reproducibility (N8) | FetchContent (network-dependent builds), bazel (team familiarity) |
 | Testing | GoogleTest + GoogleMock | standard, brpc/absl compatible | Catch2 (fewer mock facilities) |
 

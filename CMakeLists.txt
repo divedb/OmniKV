@@ -15,6 +15,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# Same GCC <format>/__int128 eager-instantiation defect as in the deps
+# superbuild (see cmake/deps/CMakeLists.txt); module scanning is not used.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type" FORCE)
@@ -29,9 +32,26 @@ list(APPEND CMAKE_PREFIX_PATH "${OMNIKV_DEPS_PREFIX}")
 
 find_package(absl CONFIG REQUIRED)
 find_package(Protobuf CONFIG REQUIRED)  # protobuf::libprotobuf, protobuf::protoc
-find_package(brpc CONFIG REQUIRED)
+# gflags' config only creates the namespaced gflags::gflags target when
+# GFLAGS_USE_TARGET_NAMESPACE is set (legacy option).
+set(GFLAGS_USE_TARGET_NAMESPACE ON)
 find_package(gflags REQUIRED)
-find_package(glog 0.6 REQUIRED glog::glog)
+
+# bRPC 1.18 installs headers and the static library but no CMake package
+# config; construct an imported target with its transitive link
+# dependencies (see third_party/brpc/CMakeLists.txt link line).
+find_path(BRPC_INCLUDE_DIR NAMES brpc/server.h
+          HINTS "${OMNIKV_DEPS_PREFIX}/include" REQUIRED)
+find_library(BRPC_LIBRARY NAMES brpc
+             HINTS "${OMNIKV_DEPS_PREFIX}/lib" REQUIRED)
+if(NOT TARGET brpc::brpc)
+  add_library(brpc::brpc UNKNOWN IMPORTED)
+  set_target_properties(brpc::brpc PROPERTIES
+    IMPORTED_LOCATION "${BRPC_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${BRPC_INCLUDE_DIR}"
+    INTERFACE_LINK_LIBRARIES
+      "protobuf::libprotobuf;gflags::gflags;leveldb;ssl;crypto;z;dl;pthread")
+endif()
 
 # ---------------------------------------------------------------------------
 # Compiler warnings (GCC/Clang, C++)

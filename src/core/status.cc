@@ -172,7 +172,7 @@ absl::Status MakeStatus(ErrorCode code, std::string_view message) {
   // still echo it while OmniKV code parses it exactly.
   char buf[16];
   int n = std::snprintf(buf, sizeof(buf), "%d", static_cast<int>(code));
-  (void)status.SetPayload(kErrorCodeTypeUrl, absl::Cord(std::string(buf, n)));
+  (void)status.SetPayload(kErrorCodeTypeUrl, absl::Cord(std::string(buf, static_cast<size_t>(n))));
   return status;
 }
 

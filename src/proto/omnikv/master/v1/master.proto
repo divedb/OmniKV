@@ -17,6 +17,9 @@ syntax = "proto3";
 package omnikv.master.v1;
 
 option optimize_for = SPEED;
+// bRPC serves google::protobuf::Service implementations; modern protobuf
+// only generates that base class when generic services are requested.
+option cc_generic_services = true;
 
 // ---------------------------------------------------------------------------
 // Common types

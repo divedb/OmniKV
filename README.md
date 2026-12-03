@@ -21,7 +21,29 @@ limitations (RPC overhead, memory lifecycle, eviction, failure fencing).
 
 ## Status
 
-Phase 0 (analysis and design) in progress. See `docs/` for the full plan:
+Phase 0 (analysis and design) complete; Phase 1 (MVP) in progress. The
+control-plane core (master service, metadata, worker registry, allocator,
+leases, eviction, bRPC serving) is implemented and tested — 35 unit +
+integration tests green. The data plane (transfer engine) is next.
+
+### Building (development host)
+
+```bash
+git submodule update --init --recursive
+scripts/build_deps.sh build        # abseil -> protobuf -> brpc (pinned, ccache)
+cmake -S . -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 \
+  -DOMNIKV_DEPS_PREFIX=$(pwd)/build/deps-prefix
+cmake --build build
+(cd build && ctest)
+```
+
+Requires GCC 14 (Ubuntu 24.04's GCC 13.3 has a libstdc++ `<format>` /
+`__int128` defect that breaks bRPC; `scripts/build_deps.sh` pins g++-14
+automatically). `omnikv_master` lands in `build/src/`; bRPC's builtin HTTP
+endpoints (`/status`, `/vars`) serve on the same port.
+
+See `docs/` for the full plan:
 
 | Document | Content |
 |---|---|

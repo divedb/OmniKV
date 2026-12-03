@@ -21,8 +21,22 @@ git -C "${REPO_ROOT}/third_party/protobuf" submodule update --init --depth 1
 DEPS_BUILD="${REPO_ROOT}/${BUILD_DIR}/deps"
 DEPS_PREFIX="${REPO_ROOT}/${BUILD_DIR}/deps-prefix"
 
+# GCC 13.3 (Ubuntu 24.04 default) has a libstdc++ <format> bug: the
+# std::formatter<__int128, wchar_t> partial specializations are ambiguous
+# and get eagerly instantiated in bRPC/protobuf TUs (GCC PR fixed in 13.4/14).
+# Pin g++-14 for the dependency builds unless the caller overrides CXX.
+OMNIKV_CXX="${CXX:-g++-14}"
+OMNIKV_CC="${CC:-gcc-14}"
+if ! command -v "${OMNIKV_CXX}" >/dev/null; then
+  echo "note: ${OMNIKV_CXX} not found, falling back to default compiler" >&2
+  OMNIKV_CXX="$(command -v c++ || true)"
+  OMNIKV_CC="$(command -v cc || true)"
+fi
+
 cmake -S "${REPO_ROOT}/cmake/deps" -B "${DEPS_BUILD}" \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER="${OMNIKV_CXX}" \
+  -DCMAKE_C_COMPILER="${OMNIKV_CC}" \
   -DOMNIKV_DEPS_PREFIX="${DEPS_PREFIX}" \
   -G Ninja
 

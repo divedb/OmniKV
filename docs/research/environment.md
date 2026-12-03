@@ -163,53 +163,71 @@ installed anywhere on the host — OmniKV must vendor it
 Benchmarks: `benchmarks/env/bench_mem.c`, `benchmarks/env/bench_tcp.c`
 (gcc -O2, single process). Run on 2026-12-03 with co-tenant vLLM idle.
 
-### 10.1 Memory (bench_mem)
+### 10.1 Memory (bench_mem, fixed with DSE barriers)
 
 Single-thread memcpy bandwidth (best of 20/5 reps):
 
 | Size | GB/s |
 |---|---|
-| 4 KiB | 136.6 (cache) |
-| 64 KiB | 86.1 (L2) |
-| 1 MiB | 58.3 (L3) |
-| 4 MiB | 31.3 |
-| 64 MiB | 19.0 (DRAM) |
-| 256 MiB | 19.8 (DRAM) |
+| 4 KiB | 132.2 (cache) |
+| 64 KiB | 83.9 (L2) |
+| 1 MiB | 55.8 (L3) |
+| 4 MiB | 32.3 |
+| 64 MiB | 22.0 (DRAM) |
+| 256 MiB | 20.5 (DRAM) |
 
-Multi-thread scaling (64 MiB per thread, threads pinned by OS):
+Single-thread streaming (512 MiB working set): **read 26.9 GB/s** (every
+cache line touched once), **write 5.2 GB/s** (write-allocate limited;
+non-temporal stores not used).
+
+Multi-thread scaling (64 MiB per thread):
 
 | Threads | memcpy GB/s | read GB/s | write GB/s |
 |---|---|---|---|
-| 1 | see single-thread values (DRAM ~20) | — | — |
-| 8 | *pending re-run* | *pending* | *pending* |
-| 16 | *pending re-run* | *pending* | *pending* |
-| 32 | *pending re-run* | *pending* | *pending* |
+| 1 | 20.1 | 27.0 | 5.2 |
+| 2 | 26.3 | 44.5 | 9.3 |
+| 4 | 39.0 | 72.2 | 13.1 |
+| 8 | 56.1 | 62.3 | 33.8 |
+| 16 | 52.9 | 101.6 | 45.5 |
+| 32 | 75.7 | 159.0 | 53.7 |
 
-> The first run's multi-thread read/copy numbers were invalidated by
-> compiler dead-store elimination (buffers freed without reads); the
-> benchmark was fixed with compiler barriers and re-run; numbers below.
-
-Copy latency (single thread):
+Aggregate read bandwidth ~159 GB/s at 32 threads (sub-linear: co-tenant
+load + WSL2 hypervisor overhead; single-socket host DRAM ceiling is likely
+~200+ GB/s idle). Copy latency (single thread):
 
 | Size | p50 (ns) | p99 (ns) |
 |---|---|---|
 | 64 B | 15 | 16 |
 | 512 B | 16 | 17 |
 | 4 KiB | 28 | 29 |
-| 16 KiB | 78 | 83 |
-| 64 KiB | 818 | 977 |
-| 1 MiB | 21,229 | 32,147 |
+| 16 KiB | 79 | 83 |
+| 64 KiB | 828 | 952 |
+| 1 MiB | 31,297 | 49,309 |
 
 ### 10.2 TCP loopback (bench_tcp)
 
-- 1-stream throughput, 4-stream throughput, 4 KiB ping-pong RTT:
-  **pending** (measurement in flight; will be recorded here and in
-  `docs/research/environment.md` history).
+| Metric | Value |
+|---|---|
+| 1-stream throughput (256 MiB) | **2.54 GB/s** |
+| 4-stream throughput (4×64 MiB, parallel server threads) | **5.10 GB/s** |
+| 4 KiB ping-pong RTT | min 48.4 µs / **p50 91.2 µs** / p90 122.1 µs / p99 197.4 µs / max 766.9 µs |
 
-### 10.3 Storage
+Interpretation: loopback TCP on WSL2 is not memory-speed — a single stream
+caps at ~2.5 GB/s and streams scale to ~5 GB/s. The ~91 µs p50 round trip
+dominates small-object operations: a 2-RPC-per-object protocol (Mooncake's
+PutStart/PutEnd) costs ≥ 180 µs of pure RTT per object before any work;
+batching amortizes it (64-object batch → ~3 µs/object). These numbers are
+the direct quantitative basis for OmniKV's batch-first control plane
+(requirements N1) and connection pooling.
 
-Sequential write/read of a 2 GiB file on `/` (root ext4 on virtual disk):
-**pending** (same measurement run).
+### 10.3 Storage (root ext4 on virtual disk)
+
+2 GiB sequential write (fdatasync): **3.9 GB/s**; sequential read:
+**16.1 GB/s**. Both are page-cache-through numbers on the WSL2 virtual
+disk — they measure kernel copy paths, not device endurance. True device
+ceilings (direct I/O) require `fio` (not installed) and are deferred;
+storage-tier design targets (F24) will be benchmarked on appropriate
+hardware.
 
 ### 10.4 Interpretation for design
 
@@ -218,12 +236,13 @@ Sequential write/read of a 2 GiB file on `/` (root ext4 on virtual disk):
   multi-GB/s ingest rates, and two copies of a 24 MiB KV tensor (~1.2 ms)
   are already visible in vLLM traces (Mooncake `put` p50 0.6–2.2 ms,
   up to 21 ms for 24 MiB).
-- 4 KiB copy latency ~28 ns is negligible vs. any network round trip; the
-  loopback TCP RTT (~30–80 µs expected) dominates small-object ops, so
-  batching and connection reuse dominate small-object performance.
-- The relevant comparison ceilings for OmniKV vs. Mooncake on this host are
-  memory bandwidth (≈20 GB/s single-thread) and loopback TCP throughput
-  (measured in §10.2), since all transfers are memory-to-memory.
+- 4 KiB copy latency ~28 ns is negligible vs. the loopback TCP RTT
+  (~91 µs p50), so **RTT amortization (batching) and connection reuse
+  dominate** small-object performance; this is the strongest measured
+  argument for OmniKV's batch-first protocol and pooled connections.
+- Relevant comparison ceilings for OmniKV vs. Mooncake on this host: DRAM
+  copy (~20 GB/s single-thread), loopback TCP (2.5–5.1 GB/s), RPC RTT
+  (~91 µs) — since all transfers are memory-to-memory over TCP.
 
 ## 11. Co-tenancy and benchmarking discipline
 
@@ -243,8 +262,8 @@ the same project. Rules for all OmniKV measurements:
 ## 12. Reproducibility
 
 - Environment scripts: `benchmarks/env/` (checked into the repo).
-- Raw outputs: `benchmarks/env/results/<date>/` (gitignored; summarized in
-  this document).
+- Raw outputs: `benchmarks/env/results/<date>/` (small text artifacts,
+  committed alongside the environment snapshot for evidence).
 - Every benchmark prints its own parameters; host context recorded via
   `scripts/env_snapshot.sh` (uname, lscpu, meminfo, load, running
   mooncake/vllm processes).

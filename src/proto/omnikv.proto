@@ -1,0 +1,253 @@
+// OmniKV master control-plane protocol, v1.
+//
+// This file is the normative source of truth for the control plane wire
+// contract (see docs/protocol.md). Services run over Apache bRPC.
+//
+// Conventions:
+//   - Status codes mirror omnikv::ErrorCode (include/omnikv/core/status.h).
+//     Values are append-only; meanings never change.
+//   - Every batch RPC returns per-object sub-status: partial success is
+//     explicit (docs/requirements.md F2/F10).
+//   - Handles are capabilities {segment_id, incarnation, offset, length};
+//     raw virtual addresses never appear on the wire (docs/correctness.md
+//     G8).
+
+syntax = "proto3";
+
+package omnikv.master.v1;
+
+option optimize_for = SPEED;
+
+// ---------------------------------------------------------------------------
+// Common types
+// ---------------------------------------------------------------------------
+
+// Domain status codes. Mirrors omnikv::ErrorCode exactly.
+enum StatusProto {
+  STATUS_OK = 0;
+  // 1..99 generic
+  STATUS_CANCELLED = 1;
+  STATUS_UNKNOWN = 2;
+  STATUS_INVALID_ARGUMENT = 3;
+  STATUS_DEADLINE_EXCEEDED = 4;
+  STATUS_UNAVAILABLE = 5;
+  // 100..199 validation
+  STATUS_INVALID_KEY = 100;
+  STATUS_BATCH_TOO_LARGE = 101;
+  STATUS_MALFORMED = 102;
+  // 200..299 metadata
+  STATUS_NOT_FOUND = 200;
+  STATUS_ALREADY_EXISTS = 201;
+  STATUS_LEASED = 202;
+  STATUS_FENCED = 203;
+  STATUS_REPLICA_NOT_READY = 204;
+  // 300..399 allocation / capacity
+  STATUS_NO_CAPACITY = 300;
+  STATUS_RETRY_AFTER_EVICTION = 301;
+  STATUS_SEGMENT_FULL = 302;
+  STATUS_STAGING_FULL = 303;
+  STATUS_TOO_MANY_OBJECTS = 304;
+  STATUS_TOO_MANY_BATCHES = 305;
+  // 400..499 transfer
+  STATUS_TRANSFER_TIMEOUT = 400;
+  STATUS_TRANSFER_CANCELED = 401;
+  STATUS_OUT_OF_RANGE = 402;
+  STATUS_AUTH_FAILED = 403;
+  STATUS_OVERLOADED = 404;
+  STATUS_PEER_UNREACHABLE = 405;
+  STATUS_STALE_HANDLE = 406;
+  STATUS_DRAINING = 407;
+  // 500..599 worker lifecycle
+  STATUS_WORKER_EXPIRED = 500;
+  STATUS_SEGMENT_INVALID = 501;
+  // 600..699 internal
+  STATUS_INTERNAL = 600;
+  STATUS_NOT_IMPLEMENTED = 601;
+  STATUS_UNSUPPORTED_VERSION = 602;
+}
+
+// Capability reference to a byte range inside a worker segment. Resolved
+// to a local address only by the segment owner after validation.
+message HandleProto {
+  uint32 segment_id = 1;
+  uint64 incarnation = 2;
+  uint64 offset = 3;   // relative to segment base
+  uint64 length = 4;
+}
+
+// One replica of an object: one handle per value slice.
+message ReplicaProto {
+  repeated HandleProto slices = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Worker session lifecycle
+// ---------------------------------------------------------------------------
+
+message SegmentSpec {
+  uint64 base = 1;    // worker-local virtual address (validated owner-side)
+  uint64 size = 2;    // multiple of 4 MiB
+  string name = 3;    // stable per-worker identifier
+}
+
+message RegisterWorkerRequest {
+  string worker_name = 1;      // stable identity across restarts
+  string hostname = 2;         // data-plane reachable address (host:port)
+  repeated SegmentSpec segments = 3;
+  uint32 protocol_version = 4;
+}
+
+message RegisterWorkerResponse {
+  StatusProto status = 1;
+  uint32 worker_id = 2;
+  uint64 incarnation = 3;      // fences all prior incarnations (G8)
+  string auth_token = 4;       // data-plane connection authentication
+  uint64 lease_ttl_ms = 5;
+  repeated uint32 segment_ids = 6;  // aligned with request.segments
+}
+
+message HeartbeatRequest {
+  uint32 worker_id = 1;
+  uint64 incarnation = 2;
+  repeated uint32 live_segment_ids = 3;   // worker's view, for reconciliation
+  repeated uint64 segment_free_bytes = 4; // aligned with live_segment_ids
+}
+
+message HeartbeatResponse {
+  StatusProto status = 1;
+  uint64 lease_ttl_ms = 2;
+}
+
+message UnregisterWorkerRequest {
+  uint32 worker_id = 1;
+  uint64 incarnation = 2;
+}
+
+message StatusResponse {
+  StatusProto status = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Object metadata (batch-first)
+// ---------------------------------------------------------------------------
+
+message PutObjectSpec {
+  bytes key = 1;                       // opaque, <= 1024 bytes
+  uint64 value_length = 2;             // total bytes
+  repeated uint64 slice_lengths = 3;   // each <= 4 MiB, sum == value_length
+  uint32 replica_num = 4;              // 0 -> master default
+  bool upsert = 5;                     // replace existing key if present
+}
+
+message ObjectPutStartResult {
+  StatusProto status = 1;
+  repeated ReplicaProto replicas = 2;  // allocation handles, in replica order
+}
+
+message BatchPutStartRequest {
+  uint32 client_id = 1;
+  uint64 request_id = 2;               // idempotency key component
+  repeated PutObjectSpec objects = 3;  // <= 512 entries
+}
+
+message BatchPutStartResponse {
+  repeated ObjectPutStartResult results = 1;  // aligned with objects
+}
+
+message BatchPutCommitRequest {
+  uint32 client_id = 1;
+  uint64 request_id = 2;
+  repeated bytes keys = 3;
+}
+
+message ObjectResult {
+  StatusProto status = 1;
+}
+
+message BatchPutCommitResponse {
+  repeated ObjectResult results = 1;
+}
+
+message BatchPutAbortRequest {
+  uint32 client_id = 1;
+  uint64 request_id = 2;
+  repeated bytes keys = 3;
+}
+
+message BatchLookupRequest {
+  repeated bytes keys = 1;  // <= 512 entries
+  bool renew_lease = 2;     // grant/renew read leases on hits (G5/G6)
+}
+
+message ObjectLookupResult {
+  StatusProto status = 1;
+  repeated ReplicaProto replicas = 2;
+  uint64 value_length = 3;
+  uint64 lease_deadline_ms = 4;   // absolute master time, 0 if no lease
+}
+
+message BatchLookupResponse {
+  repeated ObjectLookupResult results = 1;
+}
+
+message BatchRemoveRequest {
+  repeated bytes keys = 1;
+}
+
+message BatchRemoveResponse {
+  repeated ObjectResult results = 1;
+}
+
+message BatchExistsRequest {
+  repeated bytes keys = 1;
+}
+
+message BatchExistsResponse {
+  repeated ObjectResult results = 1;  // STATUS_OK or STATUS_NOT_FOUND
+}
+
+// ---------------------------------------------------------------------------
+// Admin
+// ---------------------------------------------------------------------------
+
+message GetStatsRequest {}
+
+message GetStatsResponse {
+  StatusProto status = 1;
+  uint64 object_count = 2;
+  uint64 worker_count = 3;
+  uint64 segment_count = 4;
+  uint64 capacity_bytes = 5;
+  uint64 allocated_bytes = 6;
+  uint64 evictions_total = 7;
+  uint64 put_start_total = 8;
+  uint64 put_commit_total = 9;
+  uint64 lookup_total = 10;
+}
+
+message DrainRequest {
+  uint32 timeout_ms = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Service
+// ---------------------------------------------------------------------------
+
+service MasterService {
+  // Session lifecycle.
+  rpc RegisterWorker(RegisterWorkerRequest) returns (RegisterWorkerResponse);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc UnregisterWorker(UnregisterWorkerRequest) returns (StatusResponse);
+
+  // Object metadata; every RPC is batch-first, single ops are batch-of-one.
+  rpc BatchPutStart(BatchPutStartRequest) returns (BatchPutStartResponse);
+  rpc BatchPutCommit(BatchPutCommitRequest) returns (BatchPutCommitResponse);
+  rpc BatchPutAbort(BatchPutAbortRequest) returns (StatusResponse);
+  rpc BatchLookup(BatchLookupRequest) returns (BatchLookupResponse);
+  rpc BatchRemove(BatchRemoveRequest) returns (BatchRemoveResponse);
+  rpc BatchExists(BatchExistsRequest) returns (BatchExistsResponse);
+
+  // Admin.
+  rpc GetStats(GetStatsRequest) returns (GetStatsResponse);
+  rpc Drain(DrainRequest) returns (StatusResponse);
+}

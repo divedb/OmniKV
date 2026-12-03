@@ -1,0 +1,4 @@
+bench_tcp: loopback TCP characterization
+TCP loopback throughput (1 stream): 2.54 GB/s (2540 MB/s)
+TCP loopback throughput (4 streams): 5.10 GB/s (5096 MB/s)
+TCP loopback RTT (4KB ping-pong, us): min=48.4 p50=91.2 p90=122.1 p99=197.4 max=766.9

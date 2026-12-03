@@ -1,0 +1,32 @@
+bench_mem: memory subsystem characterization
+
+== memcpy bandwidth (single thread) ==
+      size        GB/s
+      4096      132.15
+     65536       83.91
+   1048576       55.83
+   4194304       32.30
+  67108864       22.02
+ 268435456       20.45
+
+== streaming bandwidth (single thread, 512MB working set) ==
+read:  26.85 GB/s
+write: 5.15 GB/s
+
+== multi-thread scaling (64MB per thread) ==
+ threads      memcpy        read       write
+       1       20.07       27.02        5.15
+       2       26.33       44.48        9.28
+       4       38.99       72.23       13.12
+       8       56.06       62.32       33.81
+      16       52.85      101.59       45.54
+      32       75.66      158.96       53.71
+
+== copy latency (single thread, ns) ==
+      size     p50(ns)     p99(ns)
+        64        15.0        16.0
+       512        16.0        17.0
+      4096        28.0        29.0
+     16384        79.0        83.0
+     65536       828.0       952.0
+   1048576     31297.0     49309.0

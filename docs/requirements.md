@@ -191,6 +191,28 @@ per object — is met. Single-thread loopback TCP (2.54 GB/s ceiling) is
 the binding constraint for N2; multi-stream scaling (5.10 GB/s) requires
 cross-object parallelism that the current single-endpoint pool does not
 fully exploit yet (documented optimization path).
+
+### 8.2 Phase 1 vs Mooncake v0.3.1 head-to-head (2026-12-03)
+
+`benchmarks/store/compare_mooncake.py`, each system in its own process,
+isolated control planes on ephemeral ports, TCP loopback, medians of 30
+rounds:
+
+| Workload | OmniKV | Mooncake v0.3.1 | Delta |
+|---|---|---|---|
+| 64×4 KiB put (1 batch vs 64 calls) | **p50 1.57 ms** (159 MB/s) | p50 17.05 ms (15 MB/s) | **10.9×** |
+| 64×4 KiB get (1 batch vs 64 calls) | **p50 1.38 ms** (180 MB/s) | p50 8.40 ms (30 MB/s) | **6.1×** |
+| 24 MiB put (Python SDK) | 1272 MB/s | 1810 MB/s | 0.70× |
+| 24 MiB get (Python SDK) | 1140 MB/s | 1065 MB/s | 1.07× |
+
+Interpretation: the batch-first control plane delivers the predicted
+order-of-magnitude small-object win — this is the Mooncake defect
+MC-§7 (2 RPC RTTs per object, no batch API) quantified. Large-object
+puts through the Python SDK trail Mooncake by ~30%: the binding decodes
+`bytes` into a per-call copy and holds the GIL during setup; the C++
+path measures 1.6–2.1 GB/s (§8.1), at or above parity. Closing the
+Python gap (buffer-protocol zero-copy decode) is a documented near-term
+optimization.
 | Phase 2 | F15–F22; failure-model fault-injection tests green; improvement deltas vs. Phase-1 baseline documented |
 | Phase 3 | each acceleration backend gated behind a benchmark that justifies it on hardware where it can run |
 

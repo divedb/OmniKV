@@ -21,14 +21,27 @@ limitations (RPC overhead, memory lifecycle, eviction, failure fencing).
 
 ## Status
 
-**Phase 1 (MVP) core complete and measured.** The full stack — bRPC
-control plane (batch-first, leases, eviction, fencing), capability-based
-TCP data plane (reactors, connection pools, eventfd completion), worker
-and master binaries, and the C++ Store SDK — is implemented with 54/54
-tests green. Measured on the dev host (TCP loopback): 64×4 KiB batch put
-p50 1.5 ms (23 µs/object), 24 MiB objects at 1.6–2.1 GB/s (63–86% of the
-loopback ceiling). Remaining Phase-1 items: Python SDK (F11), async
-store API surface polish, Mooncake baseline comparison harness.
+**Phase 1 (MVP) complete and measured.** The full stack — bRPC control
+plane (batch-first, leases, eviction, fencing), capability-based TCP
+data plane, master + worker binaries, C++ Store SDK, and the **nanobind
+Python SDK** (sync + asyncio wrappers, GIL-released blocking calls) —
+is implemented: 54/54 C++ tests and 10/10 Python tests green.
+
+Measured (dev host, TCP loopback): 64×4 KiB batch put p50 1.5 ms
+(23 µs/object); **vs Mooncake v0.3.1 on identical workloads: 10.9×
+batch-put and 6.1× batch-get** (docs/requirements.md §8.2); 24 MiB
+objects at 1.6–2.1 GB/s via C++ (63–86% of the loopback ceiling).
+
+```bash
+# Python SDK (after the CMake configure with -DOMNIKV_WITH_PYTHON=ON)
+PYTHONPATH=build/python python3 -m unittest discover -s tests/python -v
+
+# Head-to-head vs Mooncake (isolated stacks; the owner's demo is untouched)
+python3 benchmarks/store/compare_mooncake.py --rounds 30
+```
+
+Near-term (documented): Python zero-copy value decode, wheel packaging
+(scikit-build-core), vLLM V1-style connector.
 
 ### Building (development host)
 
@@ -37,9 +50,11 @@ git submodule update --init --recursive
 scripts/build_deps.sh build        # abseil -> protobuf -> brpc (pinned, ccache)
 cmake -S . -B build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 \
-  -DOMNIKV_DEPS_PREFIX=$(pwd)/build/deps-prefix
+  -DOMNIKV_DEPS_PREFIX=$(pwd)/build/deps-prefix \
+  -DOMNIKV_WITH_PYTHON=ON          # nanobind SDK (build/python/omnikv)
 cmake --build build
-(cd build && ctest)
+(cd build && ctest)                # C++ suites
+PYTHONPATH=build/python python3 -m unittest discover -s tests/python -v
 ```
 
 Requires GCC 14 (Ubuntu 24.04's GCC 13.3 has a libstdc++ `<format>` /

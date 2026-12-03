@@ -9,10 +9,13 @@ option(OMNIKV_BUILD_TESTS "Build OmniKV unit and integration tests" ON)
 option(OMNIKV_BUILD_BENCHMARKS "Build OmniKV benchmarks" ON)
 option(OMNIKV_BUILD_EXAMPLES "Build OmniKV examples" ON)
 option(OMNIKV_WARNINGS_AS_ERRORS "Treat warnings as errors" ON)
-option(OMNIKV_WITH_PYTHON "Build Python bindings (pybind11)" OFF)
+option(OMNIKV_WITH_PYTHON "Build Python bindings (nanobind)" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# PIC everywhere: the Python SDK links OmniKV static archives into a
+# shared nanobind module (executables are unaffected by the flag).
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Same GCC <format>/__int128 eager-instantiation defect as in the deps
@@ -90,6 +93,36 @@ if(OMNIKV_BUILD_TESTS)
   enable_testing()
   add_subdirectory(third_party/googletest EXCLUDE_FROM_ALL)
   add_subdirectory(tests)
+endif()
+
+# ---------------------------------------------------------------------------
+# Python SDK (nanobind; requirements F11)
+# ---------------------------------------------------------------------------
+if(OMNIKV_WITH_PYTHON)
+  # nanobind's helpers read Python_* variables from the caller's scope,
+  # so use find_package(Python) (not Python3) here: same find module,
+  # shared targets, and Python_INCLUDE_DIRS resolves for nanobind-static.
+  find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
+  set(NB_TEST OFF CACHE BOOL "" FORCE)
+  set(NB_CREATE_INSTALL_RULES OFF CACHE BOOL "" FORCE)
+  add_subdirectory(third_party/nanobind)
+  # The strict warning set does not apply to third-party headers compiled
+  # into this TU (nanobind is not -Werror clean); our own file is included
+  # via the module and kept warning-clean by inspection in CI.
+  nanobind_add_module(_omnikv NOMINSIZE LTO src/python/omnikv_python.cc)
+  target_link_libraries(_omnikv PRIVATE OmniKV::store Python::Module)
+  target_include_directories(_omnikv PRIVATE ${CMAKE_SOURCE_DIR}/include)
+  # Stage the importable package under build/python for dev workflows
+  # (PYTHONPATH=build/python); wheel packaging is a near-term item.
+  add_custom_command(TARGET _omnikv POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/python/omnikv
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:_omnikv>
+            ${CMAKE_BINARY_DIR}/python/omnikv/
+    COMMAND ${CMAKE_COMMAND} -E copy
+            ${CMAKE_SOURCE_DIR}/python/omnikv/__init__.py
+            ${CMAKE_BINARY_DIR}/python/omnikv/
+    COMMENT "staging omnikv python package"
+    VERBATIM)
 endif()
 
 if(OMNIKV_BUILD_BENCHMARKS)

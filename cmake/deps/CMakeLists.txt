@@ -23,6 +23,9 @@ set(common_cmake_args
     -DCMAKE_INSTALL_PREFIX=${OMNIKV_DEPS_PREFIX}
     -DCMAKE_PREFIX_PATH=${OMNIKV_DEPS_PREFIX}
     -DBUILD_SHARED_LIBS=OFF
+    # PIC is required: the Python SDK links these static archives into
+    # a shared module (protobuf's TLS relocs fail otherwise).
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON
     -DCMAKE_CXX_STANDARD=20
     -DCMAKE_CXX_STANDARD_REQUIRED=ON
     # GCC 13/14 + CMake module scanning eagerly instantiates libstdc++'s

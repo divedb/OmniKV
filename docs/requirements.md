@@ -196,23 +196,29 @@ fully exploit yet (documented optimization path).
 
 `benchmarks/store/compare_mooncake.py`, each system in its own process,
 isolated control planes on ephemeral ports, TCP loopback, medians of 30
-rounds:
+rounds. Latest session (after the zero-copy binding fix; three runs,
+ranges shown for the large-object legs where co-tenant loopback
+contention moves absolute numbers):
 
 | Workload | OmniKV | Mooncake v0.3.1 | Delta |
 |---|---|---|---|
-| 64×4 KiB put (1 batch vs 64 calls) | **p50 1.57 ms** (159 MB/s) | p50 17.05 ms (15 MB/s) | **10.9×** |
-| 64×4 KiB get (1 batch vs 64 calls) | **p50 1.38 ms** (180 MB/s) | p50 8.40 ms (30 MB/s) | **6.1×** |
-| 24 MiB put (Python SDK) | 1272 MB/s | 1810 MB/s | 0.70× |
-| 24 MiB get (Python SDK) | 1140 MB/s | 1065 MB/s | 1.07× |
+| 64×4 KiB put (1 batch vs 64 calls) | **p50 1.49 ms** (168 MB/s) | p50 17.46 ms (14 MB/s) | **11.7×** |
+| 64×4 KiB get (1 batch vs 64 calls) | **p50 1.22 ms** (204 MB/s) | p50 8.70 ms (29 MB/s) | **7.1×** |
+| 24 MiB put (Python SDK) | 1707–2146 MB/s | 1738–1790 MB/s | 0.95–1.23× |
+| 24 MiB get (Python SDK) | 867–942 MB/s | 1032–1064 MB/s | 0.83–0.88× |
 
 Interpretation: the batch-first control plane delivers the predicted
 order-of-magnitude small-object win — this is the Mooncake defect
 MC-§7 (2 RPC RTTs per object, no batch API) quantified. Large-object
-puts through the Python SDK trail Mooncake by ~30%: the binding decodes
-`bytes` into a per-call copy and holds the GIL during setup; the C++
-path measures 1.6–2.1 GB/s (§8.1), at or above parity. Closing the
-Python gap (buffer-protocol zero-copy decode) is a documented near-term
-optimization.
+puts through the Python SDK are now at C++-path parity (C++ measures
+2.17 GB/s put; §8.1) after the near-term zero-copy fix: the binding
+pins Python buffers (buffer protocol for bytes-like objects, cached
+UTF-8 for `str`) and passes `absl::string_view`s into the engine —
+no per-call copy (the pre-fix measurement was 1272 MB/s, 0.70×).
+Large-object gets still trail the C++ path (1.71 GB/s) because two
+copies remain on the read side — the engine materializes a
+`std::string` and the binding copies into Python `bytes`; a
+caller-supplied out-buffer C++ API is the documented follow-up.
 | Phase 2 | F15–F22; failure-model fault-injection tests green; improvement deltas vs. Phase-1 baseline documented |
 | Phase 3 | each acceleration backend gated behind a benchmark that justifies it on hardware where it can run |
 

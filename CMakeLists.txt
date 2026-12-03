@@ -11,6 +11,28 @@ option(OMNIKV_BUILD_EXAMPLES "Build OmniKV examples" ON)
 option(OMNIKV_WARNINGS_AS_ERRORS "Treat warnings as errors" ON)
 option(OMNIKV_WITH_PYTHON "Build Python bindings (nanobind)" OFF)
 
+# ---------------------------------------------------------------------------
+# scikit-build-core (wheel builds; see pyproject.toml)
+# ---------------------------------------------------------------------------
+# When scikit-build-core drives the build (SKBUILD is set), only the
+# Python module is wanted: tests/benchmarks/examples are forced off,
+# the bindings on, and dependency locations come from the
+# OMNIKV_DEPS_PREFIX environment variable (build/ is ephemeral for
+# wheel builds — run scripts/build_deps.sh once and point the variable
+# at its install prefix).
+if(SKBUILD)
+  set(OMNIKV_WITH_PYTHON ON CACHE BOOL "" FORCE)
+  foreach(_omnikv_skb_opt IN ITEMS OMNIKV_BUILD_TESTS OMNIKV_BUILD_BENCHMARKS
+                                 OMNIKV_BUILD_EXAMPLES)
+    set(${_omnikv_skb_opt} OFF CACHE BOOL "" FORCE)
+  endforeach()
+  if(DEFINED ENV{OMNIKV_DEPS_PREFIX})
+    set(OMNIKV_DEPS_PREFIX "$ENV{OMNIKV_DEPS_PREFIX}" CACHE PATH
+        "Dependencies prefix (OMNIKV_DEPS_PREFIX environment variable)"
+        FORCE)
+  endif()
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # PIC everywhere: the Python SDK links OmniKV static archives into a
@@ -113,7 +135,8 @@ if(OMNIKV_WITH_PYTHON)
   target_link_libraries(_omnikv PRIVATE OmniKV::store Python::Module)
   target_include_directories(_omnikv PRIVATE ${CMAKE_SOURCE_DIR}/include)
   # Stage the importable package under build/python for dev workflows
-  # (PYTHONPATH=build/python); wheel packaging is a near-term item.
+  # (PYTHONPATH=build/python); pip-installed wheels come from the
+  # install rules below (pyproject.toml / scikit-build-core).
   add_custom_command(TARGET _omnikv POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/python/omnikv
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:_omnikv>
@@ -123,6 +146,15 @@ if(OMNIKV_WITH_PYTHON)
             ${CMAKE_BINARY_DIR}/python/omnikv/
     COMMENT "staging omnikv python package"
     VERBATIM)
+  # Wheel packaging (scikit-build-core): the module and the package
+  # file are installed into the wheel's omnikv/ directory. System
+  # libraries linked transitively by bRPC (leveldb, ssl, crypto, z)
+  # are expected from the target platform; manylinux bundling
+  # (auditwheel/cibuildwheel) is follow-up CI work.
+  if(SKBUILD)
+    install(TARGETS _omnikv LIBRARY DESTINATION omnikv)
+    install(FILES python/omnikv/__init__.py DESTINATION omnikv)
+  endif()
 endif()
 
 if(OMNIKV_BUILD_BENCHMARKS)

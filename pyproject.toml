@@ -1,0 +1,55 @@
+# OmniKV Python SDK wheel packaging (scikit-build-core).
+#
+# The wheel builds ONLY the nanobind extension module: CMakeLists.txt
+# detects SKBUILD and forces OMNIKV_WITH_PYTHON=ON and the test /
+# benchmark / example targets OFF.
+#
+# Dependencies (abseil, protobuf, bRPC, gflags) are not built during
+# the wheel build; they come prebuilt from scripts/build_deps.sh:
+#
+#     scripts/build_deps.sh build          # once (~minutes, ccache'd)
+#     CXX=g++-14 OMNIKV_DEPS_PREFIX=$PWD/build/deps-prefix \
+#         pip wheel . -v
+#
+# System libraries pulled in transitively by bRPC (leveldb, ssl,
+# crypto, zlib) are expected from the target platform; manylinux
+# bundling (auditwheel / cibuildwheel) is follow-up CI work.
+
+[build-system]
+requires = ["scikit-build-core>=0.11"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "omnikv"
+description = "OmniKV Python SDK: high-performance distributed KV cache for LLM inference"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dynamic = ["version"]
+authors = [{ name = "OmniKV Contributors" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Libraries",
+    "Topic :: System :: Distributed Computing",
+]
+
+[tool.scikit-build]
+# Build just the extension module (its OmniKV::store dependency is
+# built transitively); tests/benchmarks/examples are OFF under SKBUILD.
+build.targets = ["_omnikv"]
+# The C++ side needs GCC 14 (libstdc++ <format>/__int128 defect in
+# Ubuntu 24.04's GCC 13.3 breaks bRPC); export CXX=g++-14.
+# The CMake minimum (3.24) is enforced by CMakeLists.txt.
+# Dependencies prefix comes from the OMNIKV_DEPS_PREFIX environment
+# variable (see the header comment); scikit-build-core reads env
+# directly in CMakeLists.txt.
+
+[tool.scikit-build.metadata.version]
+# Single-sourced from python/omnikv/__init__.py.
+provider = "scikit_build_core.metadata.regex"
+input = "python/omnikv/__init__.py"
+regex = '__version__ = "(?P<value>[^"]+)"'

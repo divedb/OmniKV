@@ -27,6 +27,13 @@ Semantics (docs/correctness.md): objects are immutable (re-put is
 ``ALREADY_EXISTS``); a fresh get grants a read lease, so removing a
 just-read object returns False (LEASED); evicted or fenced objects
 behave as misses.
+
+Zero-copy inputs: keys and values may be ``str`` or any contiguous
+bytes-like object (``bytes``, ``bytearray``, ``memoryview``,
+``array.array``, ...). They are pinned for the duration of the call
+and passed to the transfer engine without a per-call copy. Mutating a
+``bytearray`` argument from another thread while a call is in flight
+is a data race, as with any zero-copy API.
 """
 
 from __future__ import annotations
@@ -93,8 +100,12 @@ class Store(_omnikv.Store):
         # the call shape robust across binding versions.
         super().__init__(master, transfer_deadline_ms, replica_failover_rounds)
 
-    def put(self, key: bytes | str, value: bytes | str) -> Status:
-        """Stores one object; returns its typed status."""
+    def put(self, key: bytes | str, value) -> Status:
+        """Stores one object; returns its typed status.
+
+        ``value`` may be ``str`` or any contiguous bytes-like object
+        (pinned and passed without a copy).
+        """
         return Status(self.put_batch([(key, value)])[0])
 
     def get(self, key: bytes | str) -> Optional[bytes]:

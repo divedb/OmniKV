@@ -8,25 +8,37 @@
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+// implied. See the License for the specific language governing
+// permissions and limitations under the License.
 
 /// \file omnikv_python.cc
 /// \brief nanobind bindings for the OmniKV Python SDK (F11).
 /// \details
 /// The binding mirrors the C++ `omnikv::store::Store` surface with
 /// Pythonic semantics:
-/// - `put_batch(items)` accepts (key, value) pairs of str/bytes and
+/// - `put_batch(items)` accepts (key, value) pairs of str or any
+///   bytes-like object (bytes, bytearray, memoryview, array, ...) and
 ///   returns the per-object status codes (ints; 0 = OK) — partial
 ///   success is explicit, never swallowed (F10).
 /// - `get_batch(keys)` returns a list of `bytes | None` (None = miss,
 ///   matching Mooncake's Python semantics for easy porting).
 /// - Engine-level failures raise `OmniKVError` carrying the domain
 ///   status code.
-/// - GIL handling: Python-object decoding runs with the GIL held; the
-///   GIL is released only around the blocking C++ store calls so
-///   inference threads overlap transfers.
+/// - Zero-copy inputs (near-term F11 item): keys and values are
+///   passed to the C++ store as `absl::string_view`s pointing
+///   directly into Python-owned buffers — no per-call `std::string`
+///   copies. bytes-like objects are viewed in place through the
+///   buffer protocol; `str` is viewed through its cached UTF-8 form
+///   (stable because str is immutable). The owning Python objects
+///   are referenced for the call duration, matching the C++ SDK's
+///   caller-pins-buffers contract (memory-management.md §3).
+/// - GIL handling: buffer setup runs with the GIL held (O(1) per
+///   object); the GIL is released around the blocking C++ store
+///   calls so inference threads overlap transfers. Buffer release
+///   also runs with the GIL held (after the call). Mutating a
+///   passed bytearray from another thread while a call is in flight
+///   is a data race, as with any zero-copy API.
 /// \see python/omnikv/__init__.py for the package surface (Status
 /// enum, thin async wrappers).
 
@@ -76,29 +88,92 @@ class OmniKVError : public std::exception {
                     std::string(status.message()));
 }
 
-/// \brief Decodes a Python bytes object into a std::string copy.
-/// \details nanobind's std::string caster accepts only `str`; bytes
-/// need an explicit copy via c_str()/size().
-std::string BytesToString(const nb::handle& object) {
-  const nb::bytes raw = nb::cast<nb::bytes>(object);
-  return std::string(raw.c_str(), raw.size());
-}
-
-/// \brief Decodes a Python key (str via UTF-8 or bytes) into bytes.
-std::string KeyBytes(const nb::handle& key) {
-  if (nb::isinstance<nb::bytes>(key)) {
-    return BytesToString(key);
+/// \brief Pins a Python key or value argument for the duration of a
+///        store call and exposes its bytes as an absl::string_view.
+/// \details
+/// Zero-copy (requirements.md §3.2 near-term Python item): the view
+/// points into Python-owned memory instead of a per-call
+/// `std::string` copy.
+/// - bytes-like objects (bytes, bytearray, memoryview, array.array,
+///   numpy buffers, ...) are pinned via the buffer protocol and
+///   viewed in place. Only contiguous buffers are accepted;
+///   non-contiguous memoryviews fail with a clear TypeError.
+/// - `str` is viewed through its cached UTF-8 form. CPython
+///   materializes that cache on first request; it is stable for the
+///   object's lifetime because str is immutable. This matches the
+///   previous copy-based semantics exactly (UTF-8 encoding).
+///
+/// Contract (memory-management.md §3): the owner is referenced for
+/// the call, so the buffer cannot be freed underneath the transfer
+/// engine. Mutating a writable buffer (bytearray) from another
+/// Python thread while the call is in flight is a data race, as with
+/// the C++ SDK's caller-pins contract.
+///
+/// GIL: construction and destruction run with the GIL held (the
+/// binding frame, before/after gil_scoped_release); the engine reads
+/// the immutable view with the GIL released.
+class PinnedArg {
+ public:
+  /// \brief Pins `object` (str or bytes-like) and exposes its view.
+  /// \throw nb::type_error when the argument is neither str nor a
+  ///        contiguous bytes-like object.
+  explicit PinnedArg(const nb::handle& object) {
+    if (nb::isinstance<nb::str>(object)) {
+      Py_ssize_t size = 0;
+      const char* data = PyUnicode_AsUTF8AndSize(object.ptr(), &size);
+      if (data == nullptr) {
+        nb::raise_python_error();
+      }
+      owner_ = nb::borrow<nb::object>(object);
+      view_ = absl::string_view(data, static_cast<size_t>(size));
+      return;
+    }
+    if (PyObject_GetBuffer(object.ptr(), &buffer_, PyBUF_SIMPLE) == 0) {
+      owner_ = nb::borrow<nb::object>(object);
+      view_ = absl::string_view(
+          static_cast<const char*>(buffer_.buf),
+          static_cast<size_t>(buffer_.len));
+      return;
+    }
+    // Distinguish "exports buffers, but not simple/contiguous" from
+    // "does not export buffers at all" so the error is actionable.
+    const bool noncontiguous = PyErr_ExceptionMatches(PyExc_BufferError);
+    PyErr_Clear();
+    if (noncontiguous) {
+      throw nb::type_error(
+          "bytes-like arguments must expose a contiguous buffer "
+          "(e.g. bytes, bytearray, or a C-contiguous memoryview)");
+    }
+    throw nb::type_error("keys and values must be str or bytes-like");
   }
-  if (nb::isinstance<nb::str>(key)) {
-    return nb::cast<std::string>(key);
-  }
-  throw nb::type_error("keys must be str or bytes");
-}
 
-/// \brief Decodes a Python value (bytes or str) into bytes.
-std::string ValueBytes(const nb::handle& value) {
-  return KeyBytes(value);  // same decoding rules
-}
+  /// \brief Releases the buffer view with the GIL held.
+  ~PinnedArg() {
+    if (buffer_.obj != nullptr) {
+      PyBuffer_Release(&buffer_);
+    }
+  }
+
+  PinnedArg(const PinnedArg&) = delete;
+  PinnedArg& operator=(const PinnedArg&) = delete;
+
+  /// \brief Transferable: vector growth moves pins without releasing.
+  PinnedArg(PinnedArg&& other) noexcept
+      : owner_(std::move(other.owner_)),
+        buffer_(other.buffer_),
+        view_(other.view_) {
+    other.buffer_.obj = nullptr;  // moved-from: destructor skips release
+  }
+  PinnedArg& operator=(PinnedArg&&) = delete;
+
+  /// \brief The pinned bytes (valid while this object is alive).
+  absl::string_view view() const { return view_; }
+
+ private:
+  nb::object owner_;      ///< pins the Python owner for the call
+  Py_buffer buffer_{};    ///< set when the buffer protocol is used
+  absl::string_view view_;
+};
 
 /// \brief True for engine-level failures that fail every object in a
 /// batch (master unreachable / deadline / internal). The Python layer
@@ -129,7 +204,7 @@ void MaybeRaiseEngineError(const ResultRange& results) {
 /// \brief Python-facing holder (nanobind needs a constructible type).
 /// \details Thin owner over `Store`; its methods are pure C++ so the
 /// binding lambdas can release the GIL around exactly the blocking
-/// call (decoding happens GIL-held in the lambdas).
+/// call (buffer setup happens GIL-held in the lambdas).
 class PyStore {
  public:
   /// \brief Opens a store connected to a master.
@@ -198,8 +273,7 @@ NB_MODULE(_omnikv, m) {
       nb::int_(static_cast<int32_t>(ErrorCode::kPeerUnreachable));
   m.attr("TRANSFER_TIMEOUT") =
       nb::int_(static_cast<int32_t>(ErrorCode::kTransferTimeout));
-  m.attr("UNAVAILABLE") =
-      nb::int_(static_cast<int32_t>(ErrorCode::kUnavailable));
+  m.attr("UNAVAILABLE") = nb::int_(static_cast<int32_t>(ErrorCode::kUnavailable));
 
   // C++ OmniKVError -> Python omnikv.OmniKVError (with .code).
   nb::exception<OmniKVError>(m, "OmniKVError");
@@ -212,18 +286,22 @@ NB_MODULE(_omnikv, m) {
       .def(
           "put_batch",
           [](PyStore& self, const nb::list& items) {
-            // Decode with the GIL held; the owning strings stay alive
-            // in this frame for the call (memory-management.md §3).
-            std::vector<std::pair<std::string, std::string>> owned;
-            owned.reserve(items.size());
+            // Pin every key and value up front: the views point into
+            // Python-owned buffers (zero-copy) and the owners are
+            // referenced until the call returns (memory-management.md
+            // §3). Buffer setup is O(1) per object, GIL-held.
+            std::vector<PinnedArg> pinned;
+            pinned.reserve(items.size() * 2);
             for (const nb::handle item : items) {
               const nb::tuple pair = nb::cast<nb::tuple>(item);
-              owned.emplace_back(KeyBytes(pair[0]), ValueBytes(pair[1]));
+              pinned.emplace_back(pair[0]);
+              pinned.emplace_back(pair[1]);
             }
             std::vector<Store::PutEntry> entries;
-            entries.reserve(owned.size());
-            for (const auto& [key, value] : owned) {
-              entries.push_back({key, value});
+            entries.reserve(items.size());
+            for (size_t i = 0; i < items.size(); ++i) {
+              entries.push_back(
+                  {pinned[2 * i].view(), pinned[2 * i + 1].view()});
             }
             std::vector<Store::PutResult> results;
             {
@@ -239,18 +317,22 @@ NB_MODULE(_omnikv, m) {
             return codes;
           },
           nb::arg("items"),
-          "Stores a batch; returns per-object status codes (0 = OK).")
+          "Stores a batch; returns per-object status codes (0 = OK). "
+          "Values may be str or any contiguous bytes-like object and "
+          "are passed without copying.")
       .def(
           "get_batch",
           [](PyStore& self, const nb::list& keys) {
-            std::vector<std::string> owned;
-            owned.reserve(keys.size());
+            std::vector<PinnedArg> pinned;
+            pinned.reserve(keys.size());
             for (const nb::handle key : keys) {
-              owned.push_back(KeyBytes(key));
+              pinned.emplace_back(key);
             }
             std::vector<Store::GetEntry> entries;
-            entries.reserve(owned.size());
-            for (const auto& key : owned) entries.push_back({key});
+            entries.reserve(pinned.size());
+            for (const auto& key : pinned) {
+              entries.push_back({key.view()});
+            }
             std::vector<Store::GetResult> results;
             {
               nb::gil_scoped_release release;
@@ -273,14 +355,14 @@ NB_MODULE(_omnikv, m) {
       .def(
           "remove_batch",
           [](PyStore& self, const nb::list& keys) {
-            std::vector<std::string> owned;
-            owned.reserve(keys.size());
+            std::vector<PinnedArg> pinned;
+            pinned.reserve(keys.size());
             for (const nb::handle key : keys) {
-              owned.push_back(KeyBytes(key));
+              pinned.emplace_back(key);
             }
             std::vector<absl::string_view> views;
-            views.reserve(owned.size());
-            for (const auto& key : owned) views.push_back(key);
+            views.reserve(pinned.size());
+            for (const auto& key : pinned) views.push_back(key.view());
             std::vector<ErrorCode> results;
             {
               nb::gil_scoped_release release;
@@ -298,14 +380,14 @@ NB_MODULE(_omnikv, m) {
       .def(
           "exists_batch",
           [](PyStore& self, const nb::list& keys) {
-            std::vector<std::string> owned;
-            owned.reserve(keys.size());
+            std::vector<PinnedArg> pinned;
+            pinned.reserve(keys.size());
             for (const nb::handle key : keys) {
-              owned.push_back(KeyBytes(key));
+              pinned.emplace_back(key);
             }
             std::vector<absl::string_view> views;
-            views.reserve(owned.size());
-            for (const auto& key : owned) views.push_back(key);
+            views.reserve(pinned.size());
+            for (const auto& key : pinned) views.push_back(key.view());
             std::vector<ErrorCode> results;
             {
               nb::gil_scoped_release release;

@@ -24,13 +24,16 @@ limitations (RPC overhead, memory lifecycle, eviction, failure fencing).
 **Phase 1 (MVP) complete and measured.** The full stack — bRPC control
 plane (batch-first, leases, eviction, fencing), capability-based TCP
 data plane, master + worker binaries, C++ Store SDK, and the **nanobind
-Python SDK** (sync + asyncio wrappers, GIL-released blocking calls) —
-is implemented: 54/54 C++ tests and 10/10 Python tests green.
+Python SDK** (sync + asyncio wrappers, GIL-released blocking calls,
+zero-copy buffer-protocol inputs, pip-installable wheel) — is
+implemented: 54/54 C++ tests and 16/16 Python tests green.
 
 Measured (dev host, TCP loopback): 64×4 KiB batch put p50 1.5 ms
-(23 µs/object); **vs Mooncake v0.3.1 on identical workloads: 10.9×
-batch-put and 6.1× batch-get** (docs/requirements.md §8.2); 24 MiB
-objects at 1.6–2.1 GB/s via C++ (63–86% of the loopback ceiling).
+(23 µs/object); **vs Mooncake v0.3.1 on identical workloads: 11.7×
+batch-put and 7.1× batch-get** (docs/requirements.md §8.2); 24 MiB
+objects at 1.6–2.2 GB/s via C++ and 1.7–2.1 GB/s through the Python
+SDK (0.95–1.23× Mooncake across runs, same-session comparison; the
+Python get path still materializes two copies — documented follow-up).
 
 ```bash
 # Python SDK (after the CMake configure with -DOMNIKV_WITH_PYTHON=ON)
@@ -40,8 +43,8 @@ PYTHONPATH=build/python python3 -m unittest discover -s tests/python -v
 python3 benchmarks/store/compare_mooncake.py --rounds 30
 ```
 
-Near-term (documented): Python zero-copy value decode, wheel packaging
-(scikit-build-core), vLLM V1-style connector.
+Near-term (documented): vLLM V1-style connector; Python get-path
+out-buffer API (removes the remaining copies on large reads).
 
 ### Building (development host)
 
@@ -55,6 +58,13 @@ cmake -S . -B build -G Ninja \
 cmake --build build
 (cd build && ctest)                # C++ suites
 PYTHONPATH=build/python python3 -m unittest discover -s tests/python -v
+```
+
+Python wheel (scikit-build-core; deps built once, then cached):
+
+```bash
+CXX=g++-14 OMNIKV_DEPS_PREFIX=$(pwd)/build/deps-prefix \
+  pip wheel . --no-deps -w dist    # dist/omnikv-*.whl (cp312, Linux)
 ```
 
 Requires GCC 14 (Ubuntu 24.04's GCC 13.3 has a libstdc++ `<format>` /

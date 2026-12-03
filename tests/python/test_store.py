@@ -182,6 +182,72 @@ class StoreSDKTest(unittest.TestCase):
         values = self.store.get_batch([k for k, _ in items])
         self.assertEqual(values, [v for _, v in items])
 
+    def test_bytes_like_values_zero_copy(self):
+        # Near-term F11 item: bytes, bytearray, and memoryview values
+        # are pinned via the buffer protocol and passed without a
+        # per-call copy; str is viewed through its cached UTF-8 form.
+        items = [
+            (b"py-zc-bytes", b"value-from-bytes"),
+            (b"py-zc-bytearray", bytearray(b"value-from-bytearray")),
+            (b"py-zc-memoryview", memoryview(b"value-from-memoryview")),
+            (b"py-zc-mv-ro", memoryview(b"value-from-ro-mv")),
+        ]
+        codes = self.store.put_batch(items)
+        self.assertEqual(codes, [omnikv.Status.OK] * len(items))
+        expected = [value for _, value in items]  # bytearray/mv compare equal
+        self.assertEqual(
+            self.store.get_batch([key for key, _ in items]), expected
+        )
+
+    def test_zero_copy_keys(self):
+        # Keys take the same pinned-view path as values.
+        keys = [bytearray(b"py-zc-key-1"), memoryview(b"py-zc-key-2")]
+        codes = self.store.put_batch([(k, b"v") for k in keys])
+        self.assertEqual(codes, [omnikv.Status.OK] * len(keys))
+        self.assertEqual(
+            self.store.get_batch(keys), [b"v", b"v"]
+        )
+        self.assertEqual(self.store.exists_batch(keys), [True, True])
+
+    def test_mixed_type_batch(self):
+        # One batch may freely mix str/bytes/bytearray/memoryview.
+        items = [
+            ("py-mixed-str", "str-value"),
+            (b"py-mixed-bytes", b"bytes-value"),
+            (bytearray(b"py-mixed-bytearray"), bytearray(b"ba-value")),
+            (memoryview(b"py-mixed-memoryview"), memoryview(b"mv-value")),
+        ]
+        codes = self.store.put_batch(items)
+        self.assertEqual(codes, [omnikv.Status.OK] * len(items))
+        values = self.store.get_batch([key for key, _ in items])
+        self.assertEqual(
+            values,
+            [b"str-value", b"bytes-value", b"ba-value", b"mv-value"],
+        )
+
+    def test_array_value(self):
+        # array.array exports the buffer protocol too.
+        import array
+
+        payload = array.array("B", bytes(range(256)) * 4)
+        self.store.put_batch([(b"py-array-key", payload)])
+        self.assertEqual(self.store.get_batch([b"py-array-key"]), [bytes(payload)])
+
+    def test_noncontiguous_memoryview_rejected(self):
+        # Only contiguous buffers can be viewed in place; a strided
+        # view fails with a clear, actionable TypeError.
+        strided = memoryview(bytes(64))[::2]
+        with self.assertRaises(TypeError):
+            self.store.put_batch([(b"py-strided", strided)])
+        with self.assertRaises(TypeError):
+            self.store.get_batch([strided])
+
+    def test_rejects_non_string_types(self):
+        with self.assertRaises(TypeError):
+            self.store.put_batch([(b"py-bad", 123)])
+        with self.assertRaises(TypeError):
+            self.store.get_batch([None])
+
     def test_multi_slice_large_object(self):
         # 5 MiB: two slices through the whole stack.
         payload = bytes((i * 131 + 17) & 0xFF for i in range(5 << 20))

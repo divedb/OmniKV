@@ -31,9 +31,11 @@ Fairness notes (docs/research/mooncake-analysis.md §11):
     1 GiB segment + 1 GiB staging buffer (owner's demo configuration).
   - The owner's running deployment on :50051/:8090 is NOT touched:
     fresh instances run on ephemeral ports.
-  - OmniKV legs add one Python-side value copy per call (binding
-    decodes bytes to std::string); the C++ store bench measures the
-    zero-copy path (benchmarks/env + docs/requirements.md §8.1).
+  - OmniKV's binding passes Python buffers through the buffer
+    protocol without a per-call copy (near-term F11 fix; before it,
+    legs decoded bytes to std::string per call). The C++ store bench
+    measures the same pinned-view path (benchmarks/env +
+    docs/requirements.md §8.1).
 
 Usage (from the repo root):
     python3 benchmarks/store/compare_mooncake.py [--rounds N]

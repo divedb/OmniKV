@@ -21,6 +21,12 @@ namespace omnikv::rpc {
 MasterRpcService::MasterRpcService(const ::omnikv::meta::MasterOptions& options)
     : core_(options) {}
 
+::omnikv::master::v1::GetStatsResponse MasterRpcService::GetStatsSnapshot() {
+  ::omnikv::master::v1::GetStatsResponse response;
+  core_.GetStats(::omnikv::master::v1::GetStatsRequest(), &response);
+  return response;
+}
+
 void MasterRpcService::RegisterWorker(
     google::protobuf::RpcController*,
     const ::omnikv::master::v1::RegisterWorkerRequest* request,

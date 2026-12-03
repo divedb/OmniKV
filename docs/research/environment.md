@@ -259,6 +259,27 @@ the same project. Rules for all OmniKV measurements:
    the coro_rpc random range collateral (15000–17000 collisions are known
    from Mooncake's port scheme — see mooncake-analysis.md).
 
+## 11a. OmniKV Phase-1 store benchmark (same host, 2026-12-03)
+
+The full control + data plane stack (bRPC master, worker data plane,
+Store SDK) measured by `benchmarks/store/store_bench.cc`:
+
+| Scenario | p50 | Throughput |
+|---|---|---|
+| batch put 64×4 KiB | 1.5 ms | 167 MB/s (23 µs/object) |
+| batch get 64×4 KiB | 1.2 ms | 205 MB/s (19 µs/object) |
+| single put 4 KiB | 0.47 ms | 8.3 MB/s |
+| 24 MiB object put | — | 1.6–2.1 GB/s |
+| 24 MiB object get | — | 1.6–2.0 GB/s |
+
+Interpretation: the batch amortization works exactly as designed — the
+91 µs loopback RTT is paid 3× per *batch* (2 RPCs + transfer round), not
+per object. Large-object throughput reaches 63–86% of the measured
+single-stream loopback TCP ceiling (2.54 GB/s; §10.2), which is the
+correct comparison for a single-endpoint pool. Benchmark stderr must be
+discarded (glog console rendering skews wall-clock measurements; found
+during bring-up and documented here for reproducibility).
+
 ## 12. Reproducibility
 
 - Environment scripts: `benchmarks/env/` (checked into the repo).

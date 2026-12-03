@@ -37,6 +37,10 @@ class MasterRpcService final : public ::omnikv::master::v1::MasterService {
   /// \param[in] options master service options (ownership: copied).
   explicit MasterRpcService(const ::omnikv::meta::MasterOptions& options);
 
+  /// \brief Snapshot of master statistics (Prometheus metrics endpoint).
+  /// \note Thread-safe; safe to poll concurrently with RPC traffic.
+  ::omnikv::master::v1::GetStatsResponse GetStatsSnapshot();
+
   void RegisterWorker(google::protobuf::RpcController* controller,
                       const ::omnikv::master::v1::RegisterWorkerRequest* request,
                       ::omnikv::master::v1::RegisterWorkerResponse* response,

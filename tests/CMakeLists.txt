@@ -19,10 +19,11 @@ target_compile_options(omnikv_unit_tests PRIVATE ${OMNIKV_CXX_WARNINGS})
 add_executable(omnikv_integration_tests
   integration/master_rpc_test.cc
   integration/data_plane_test.cc
+  integration/end_to_end_test.cc
 )
 target_link_libraries(omnikv_integration_tests PRIVATE
   OmniKV::rpc
-  OmniKV::transfer
+  OmniKV::store
   GTest::gtest_main
 )
 target_compile_options(omnikv_integration_tests PRIVATE ${OMNIKV_CXX_WARNINGS})

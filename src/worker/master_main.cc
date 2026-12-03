@@ -24,9 +24,14 @@
 
 #include <gflags/gflags.h>
 
+#include <string>
+
+#include "absl/strings/str_cat.h"
 #include "brpc/server.h"
+#include "omnikv/master/v1/master.pb.h"
 #include "omnikv/meta/master_service.h"
 #include "omnikv/rpc/master_rpc.h"
+#include "omnikv/rpc/metrics_http.h"
 
 DEFINE_int32(port, 51051, "OmniKV master bRPC listen port");
 DEFINE_int32(maintenance_interval_ms, 250,
@@ -37,6 +42,7 @@ DEFINE_int32(object_lease_ttl_ms, 60000,
              "Read-lease TTL granted on lookups");
 DEFINE_int32(put_lease_ttl_ms, 30000,
              "Two-phase put budget before ALLOCATING reclaim");
+DEFINE_int32(metrics_port, 51053, "Prometheus /metrics HTTP port");
 
 int main(int argc, char* argv[]) {
   gflags::ParseCommandLineFlags(&argc, &argv, true);
@@ -57,6 +63,39 @@ int main(int argc, char* argv[]) {
   if (server.Start(FLAGS_port, &server_options) != 0) {
     return 1;
   }
+
+  // Prometheus exposition endpoint (F13); bRPC's builtin /vars remains
+  // available on the bRPC port for operational introspection.
+  omnikv::rpc::MetricsHttpServer metrics([&service]() {
+    const auto stats = service->GetStatsSnapshot();
+    std::string body;
+    const auto gauge = [&body](const char* name, uint64_t value) {
+      body += absl::StrCat("# TYPE omnikv_", name, " gauge\nomnikv_", name,
+                           " ", value, "\n");
+    };
+    gauge("object_count", stats.object_count());
+    gauge("worker_count", stats.worker_count());
+    gauge("segment_count", stats.segment_count());
+    gauge("capacity_bytes", stats.capacity_bytes());
+    gauge("allocated_bytes", stats.allocated_bytes());
+    body += absl::StrCat("# TYPE omnikv_evictions_total counter\n",
+                         "omnikv_evictions_total ", stats.evictions_total(),
+                         "\n");
+    body += absl::StrCat("# TYPE omnikv_put_start_total counter\n",
+                         "omnikv_put_start_total ", stats.put_start_total(),
+                         "\n");
+    body += absl::StrCat("# TYPE omnikv_put_commit_total counter\n",
+                         "omnikv_put_commit_total ", stats.put_commit_total(),
+                         "\n");
+    body += absl::StrCat("# TYPE omnikv_lookup_total counter\n",
+                         "omnikv_lookup_total ", stats.lookup_total(), "\n");
+    return body;
+  });
+  if (!metrics.Start("0.0.0.0", FLAGS_metrics_port)) {
+    return 1;
+  }
+
   server.RunUntilAskedToQuit();
+  metrics.Stop();
   return 0;
 }

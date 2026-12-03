@@ -90,6 +90,7 @@ target_link_libraries(omnikv_client PUBLIC
 # --- omnikv_rpc: bRPC adapter over the master core ------------------------
 add_library(omnikv_rpc
   rpc/master_rpc.cc
+  rpc/metrics_http.cc
 )
 add_library(OmniKV::rpc ALIAS omnikv_rpc)
 target_link_libraries(omnikv_rpc PUBLIC
@@ -98,7 +99,18 @@ target_link_libraries(omnikv_rpc PUBLIC
   gflags::gflags
 )
 
-# --- omnikv_master: the master server executable ---------------------------
+# --- omnikv_store: client SDK (control + data plane orchestration) ---------
+add_library(omnikv_store
+  store/store.cc
+)
+add_library(OmniKV::store ALIAS omnikv_store)
+target_link_libraries(omnikv_store PUBLIC
+  OmniKV::client
+  OmniKV::transfer
+  OmniKV::core
+)
+
+# --- executables ------------------------------------------------------------
 add_executable(omnikv_master
   worker/master_main.cc
 )
@@ -106,8 +118,14 @@ target_link_libraries(omnikv_master PRIVATE
   OmniKV::rpc
 )
 
+add_executable(omnikv_worker
+  worker/worker_main.cc
+)
+target_link_libraries(omnikv_worker PRIVATE
+  OmniKV::store
+)
 # Target-scoped warnings for OmniKV-owned code only (not third_party).
-foreach(target omnikv_core omnikv_proto omnikv_transfer omnikv_client omnikv_meta omnikv_rpc omnikv_master)
+foreach(target omnikv_core omnikv_proto omnikv_transfer omnikv_client omnikv_meta omnikv_rpc omnikv_store omnikv_master omnikv_worker)
   target_compile_options(${target} PRIVATE ${OMNIKV_CXX_WARNINGS})
   target_compile_definitions(${target} PRIVATE
     $<$<CONFIG:Release>:NDEBUG>)

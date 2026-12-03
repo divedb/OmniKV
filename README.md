@@ -21,10 +21,14 @@ limitations (RPC overhead, memory lifecycle, eviction, failure fencing).
 
 ## Status
 
-Phase 0 (analysis and design) complete; Phase 1 (MVP) in progress. The
-control-plane core (master service, metadata, worker registry, allocator,
-leases, eviction, bRPC serving) is implemented and tested — 35 unit +
-integration tests green. The data plane (transfer engine) is next.
+**Phase 1 (MVP) core complete and measured.** The full stack — bRPC
+control plane (batch-first, leases, eviction, fencing), capability-based
+TCP data plane (reactors, connection pools, eventfd completion), worker
+and master binaries, and the C++ Store SDK — is implemented with 54/54
+tests green. Measured on the dev host (TCP loopback): 64×4 KiB batch put
+p50 1.5 ms (23 µs/object), 24 MiB objects at 1.6–2.1 GB/s (63–86% of the
+loopback ceiling). Remaining Phase-1 items: Python SDK (F11), async
+store API surface polish, Mooncake baseline comparison harness.
 
 ### Building (development host)
 

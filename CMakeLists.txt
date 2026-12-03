@@ -96,6 +96,10 @@ if(OMNIKV_BUILD_BENCHMARKS)
   set(BENCHMARK_ENABLE_TESTING OFF)
   set(BENCHMARK_ENABLE_GTEST_TESTS OFF)
   add_subdirectory(third_party/benchmark EXCLUDE_FROM_ALL)
+  add_executable(omnikv_store_bench benchmarks/store/store_bench.cc)
+  target_link_libraries(omnikv_store_bench PRIVATE OmniKV::store OmniKV::rpc
+    gflags::gflags)
+  target_compile_options(omnikv_store_bench PRIVATE ${OMNIKV_CXX_WARNINGS})
 endif()
 
 # ---------------------------------------------------------------------------

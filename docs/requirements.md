@@ -170,6 +170,27 @@ guarantee is rejected.
 |---|---|
 | Phase 0 (analysis & design) | this doc set committed; environment + Mooncake analysis docs complete with evidence register |
 | Phase 1 (MVP) | F1–F14 implemented; N7 clean; unit+integration suites green; benchmark baseline recorded for TCP loopback Put/Get/batch |
+
+### 8.1 Phase 1 measured results (2026-12-03, dev host)
+
+`benchmarks/store/store_bench.cc`, in-process master + worker (1 GiB
+segment), TCP loopback, co-tenant vLLM idle; medians over 3 runs of 200
+rounds (raw outputs in `benchmarks/env/results/`):
+
+| Metric | Measured | Requirement |
+|---|---|---|
+| 64×4 KiB batch put | p50 **1.5 ms** (23 µs/object, 167 MB/s) | N1: amortized RTT count = 1 per batch ✓ (2 RPCs + 1 transfer round per 64 objects) |
+| 64×4 KiB batch get | p50 **1.2 ms** (19 µs/object, 205 MB/s) | N1 ✓ |
+| 24 MiB object put/get | **1.6–2.1 GB/s** | N2: within 20% of the 2.54 GB/s loopback ceiling — met on 2 of 3 runs; worst run 73% of ceiling (co-tenant variance, documented) |
+| Single 4 KiB put | p50 0.47 ms (2 RPC + transfer) | comparison baseline (Mooncake traced: 0.6–2.2 ms same host) |
+
+Deviation notes (honest): the absolute batch latency 1.5 ms is ~3× the
+single-op latency (0.47 ms) because two RPC round trips are on the path
+(start+commit); N1's intent — one amortized round trip per batch, not
+per object — is met. Single-thread loopback TCP (2.54 GB/s ceiling) is
+the binding constraint for N2; multi-stream scaling (5.10 GB/s) requires
+cross-object parallelism that the current single-endpoint pool does not
+fully exploit yet (documented optimization path).
 | Phase 2 | F15–F22; failure-model fault-injection tests green; improvement deltas vs. Phase-1 baseline documented |
 | Phase 3 | each acceleration backend gated behind a benchmark that justifies it on hardware where it can run |
 

@@ -1,0 +1,4 @@
+
+# The brpc submodule is patched at build time (cmake/deps PATCH_COMMAND
+# removes __STRICT_ANSI__, a documented toolchain workaround); the pinned
+# commit remains authoritative, so local modifications are ignored.
